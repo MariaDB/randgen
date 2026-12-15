@@ -25,6 +25,7 @@ use GenUtil;
 use if osWindows(), 'Win32';
 use if osWindows(), 'Win32::Process';
 use DBI;
+use DBIDriver;
 
 use Time::HiRes;
 use POSIX qw(:DEFAULT !NULL);
@@ -2356,12 +2357,11 @@ sub host {
 sub dsn {
     my ($self,$user) = @_;
     $user= $self->[MYSQLD_USER] unless $user;
-    return "dbi:MariaDB".
-      ":host=".$self->[MYSQLD_HOST].
-      ":port=".$self->[MYSQLD_PORT].
-      ":user=".$user.
-      ($self->[MYSQLD_PS_PROTOCOL] ? ":mariadb_server_prepare=1" : "")
-;
+    return dbi_dsn(host => $self->[MYSQLD_HOST],
+                   port => $self->[MYSQLD_PORT],
+                   user => $user,
+                   server_prepare => ($self->[MYSQLD_PS_PROTOCOL] ? 1 : undef),
+                   @_[2..$#_]);
 }
 
 sub connect {
@@ -2572,7 +2572,7 @@ sub _spawnWindowsProcess {
 # to disappear and escalates if it doesn't)
 sub _shutdownViaSQL {
   my $self= shift;
-  my $dbh= DBI->connect($self->dsn('root').":mariadb_connect_timeout=10:mariadb_read_timeout=30", undef, undef,
+  my $dbh= DBI->connect($self->dsn('root', connect_timeout => 10, read_timeout => 30), undef, undef,
                         { PrintError => 0, RaiseError => 0, AutoCommit => 1 });
   my $conn = $self->connection() || $self->connect();
   unless ($conn) {

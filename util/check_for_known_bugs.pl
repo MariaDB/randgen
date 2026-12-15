@@ -27,7 +27,10 @@
 
 #!/usr/bin/perl
 
+use FindBin;
+use lib "$FindBin::Bin/../lib";
 use DBI;
+use DBIDriver;
 use Getopt::Long;
 use strict;
 
@@ -228,7 +231,7 @@ sub print_result {
 
 sub connect_to_db {
   if ($ENV{DB_USER}) {
-    my $dbh= DBI->connect("dbi:MariaDB:host=$ENV{DB_HOST}:port=$ENV{DB_PORT}:mysql_local_infile=1",$ENV{DB_USER}, $ENV{DBP}, { RaiseError => 1 } );
+    my $dbh= DBI->connect(dbi_dsn(host => $ENV{DB_HOST}, port => $ENV{DB_PORT}),$ENV{DB_USER}, $ENV{DBP}, { RaiseError => 1 } );
     if ($dbh) {
       return $dbh;
     } else {

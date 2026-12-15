@@ -30,6 +30,7 @@ use Constants;
 use GenTest::Random;
 use GenTest::Executor;
 use GenUtil;
+use DBIDriver;
 
 use constant POPULATE_SCHEMA_DSN  => 1;
 use constant POPULATE_SCHEMA_PORT => 2;
@@ -50,7 +51,7 @@ sub new {
 sub port {
   if (defined $_[1]) {
     $_[0]->[POPULATE_SCHEMA_PORT]= $_[1];
-    $_[0]->[POPULATE_SCHEMA_DSN]= "dbi:MariaDB:host=127.0.0.1:port=$_[1]:user=root";
+    $_[0]->[POPULATE_SCHEMA_DSN]= dbi_dsn(host => '127.0.0.1', port => $_[1], user => 'root');
   } else {
     return $_[0]->[POPULATE_SCHEMA_PORT];
   }

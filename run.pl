@@ -44,6 +44,7 @@ sub run {
   use POSIX;
   use strict;
   use GenUtil;
+  use DBIDriver;
   use Constants;
   use GenTest::Properties;
   use GenTest::GenConfig;
@@ -53,6 +54,9 @@ sub run {
 
   $Carp::Verbose= 1;
   $| = 1;
+
+  # Fail early if there is no DBI driver, rather than after the server start
+  dbi_driver();
 
   if (defined $ENV{RQG_HOME}) {
     # On Windows, forward slashes are used for all paths (they work for

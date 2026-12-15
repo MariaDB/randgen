@@ -28,6 +28,7 @@ use DBI;
 use Constants;
 use Connection;
 use GenUtil;
+use DBIDriver;
 use Constants::MariaDBErrorCodes;
 
 sub new {
@@ -45,10 +46,9 @@ sub new {
     suppressions => CONNECTION_ERROR_SUPPRESSIONS,
   },@_ );
   $self->[CONNECTION_DSN]=
-    "dbi:MariaDB".
-    ":host=".$self->[CONNECTION_HOST].
-    ":port=".$self->[CONNECTION_PORT].
-    ($self->[CONNECTION_PROTOCOL] eq 'ps' ? ":mariadb_server_prepare=1" : "");
+    dbi_dsn(host => $self->[CONNECTION_HOST],
+            port => $self->[CONNECTION_PORT],
+            server_prepare => ($self->[CONNECTION_PROTOCOL] eq 'ps' ? 1 : undef));
   ($self->[CONNECTION_DBH], my $err)= $self->connect();
   $self->[CONNECTION_OWNER_PID]= $$;
   if ($self->[CONNECTION_DBH]) {
@@ -71,7 +71,7 @@ sub connect {
   my $dbh= DBI->connect($self->[CONNECTION_DSN],
     $user,
     $pass,
-    {PrintError => 0, RaiseError => 0, AutoCommit => 1, mariadb_auto_reconnect => 1}
+    {PrintError => 0, RaiseError => 0, AutoCommit => 1, dbi_attr('auto_reconnect') => 1}
   );
   ($self->[CONNECTION_ERROR], $self->[CONNECTION_ERROR_STRING])= ($DBI::err||0,$DBI::errstr||'');
   $self->[CONNECTION_ERROR_TYPE]= errorType($self->[CONNECTION_ERROR]);
@@ -195,7 +195,7 @@ sub query {
   }
     
   my $sth;
-  # Combination of mysql_server_prepare and mysql_multi_statements
+  # Combination of server_prepare and multi_statements
   # allegedly causes troubles (syntax errors), both with mysql and MariaDB drivers
   $self->[CONNECTION_QNO]++;
   my $send_query= '/* '.$self->name().' QNO '.$self->[CONNECTION_QNO].' */ '.$query;
@@ -203,7 +203,7 @@ sub query {
   if (index($query,";") == -1) {
     $sth= $self->dbh()->prepare($send_query);
   } else {
-    $sth= $self->dbh()->prepare($send_query, { mariadb_server_prepare => 0 });
+    $sth= $self->dbh()->prepare($send_query, { dbi_attr('server_prepare') => 0 });
   }
   sayDebug("Prepared query $send_query");
   if ($DBI::err) {
@@ -235,14 +235,14 @@ sub query {
       sayError($self->name().": Server has gone away");
     }
   }
-  $self->[CONNECTION_MYSQL_INFO]= $self->dbh->{mysql_info};
+  $self->[CONNECTION_MYSQL_INFO]= $self->dbh->{dbi_attr('info')};
   if ($sth->{NUM_OF_FIELDS}) {
     $self->[CONNECTION_COLUMN_NAMES]= $sth->{NAME};
-    $self->[CONNECTION_COLUMN_TYPES]= $sth->{mysql_type_name};
+    $self->[CONNECTION_COLUMN_TYPES]= $sth->{dbi_attr('type_name')};
   }
   $self->[CONNECTION_FIELD_NUMBER]= $sth->{NUM_OF_FIELDS};
   $self->[CONNECTION_SQLSTATE]= $sth->state;
-  $self->[CONNECTION_WARNING_COUNT]= $sth->{mysql_warning_count};
+  $self->[CONNECTION_WARNING_COUNT]= $sth->{dbi_attr('warning_count')};
   my $res;
   if ((not defined $cols) || (ref $cols eq 'HASH') and (not $self->[CONNECTION_ERROR])) {
     $res= $sth->fetchall_arrayref($cols);
