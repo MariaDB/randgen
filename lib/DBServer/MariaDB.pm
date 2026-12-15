@@ -33,12 +33,17 @@ use Data::Dumper;
 use File::Basename qw(dirname);
 use File::Path qw(mkpath rmtree);
 use File::Copy qw(move);
+use File::Glob qw(bsd_glob);
+use File::Spec;
 use Constants;
 use Constants::MariaDBErrorCodes;
 use Connection::Perl;
 use GenTest::Random;
 
 use strict;
+
+# undef until it is known whether symbolic links can be created (see _collectPlugins)
+my $symlinks_work;
 
 use constant MYSQLD_BASEDIR => 0;
 use constant MYSQLD_VARDIR => 1;
@@ -89,6 +94,8 @@ use constant MYSQLD_INSTANCE_LOCKED => 47;
 
 use constant MARIABACKUP => 50;
 use constant TZINFO_TO_SQL => 51;
+use constant MYSQLD_PLUGINDIR => 52;
+use constant MYSQLD_PLUGINDIR_GENDATA => 53;
 
 use constant MYSQLD_PID_FILE => "mysql.pid";
 use constant MYSQLD_ERRORLOG_FILE => "mysql.err";
@@ -242,6 +249,8 @@ sub new {
 
     if ($self->[MYSQLD_START_DIRTY]) {
         say("Using existing data for server " .$self->version ." at ".$self->datadir);
+        # createDatadir is not called, but the plugins must correspond to the basedir of this server object
+        $self->preparePluginDirs();
     } else {
         say("Creating " . $self->version . " database at ".$self->datadir);
         if ($self->createDatadir != DBSTATUS_OK) {
@@ -414,13 +423,157 @@ sub hasDifferentServerForGendata {
   return $self->[MYSQLD_MYSQLD] ne $self->[MYSQLD_MYSQLD_GENDATA];
 }
 
+# Plugins of the server.
+#
+# The server looks for plugins in <basedir>/lib/plugin by default. A build tree
+# does not have it: the libraries are scattered over storage/*, plugin/*, etc.
+# For such a basedir, the libraries are collected into <server vardir>/plugins
+# (like MTR does for source builds in <vardir>/plugins), and the server gets
+# --plugin-dir pointing at it. Every server has its own vardir (vardir/s1, vardir/s2...),
+# so servers of different versions/builds do not interfere with each other.
+# Symbolic links are used if they can be created, otherwise the files are copied.
+# If basedir/lib/plugin exists, or if the user has set plugin-dir for the server,
+# nothing is done.
+sub preparePluginDirs {
+  my $self= shift;
+  $self->[MYSQLD_PLUGINDIR]= undef;
+  $self->[MYSQLD_PLUGINDIR_GENDATA]= undef;
+  # Make the method idempotent
+  @{$self->[MYSQLD_STDOPTS]}= grep { $_ !~ /^--plugin-dir=/ } @{$self->[MYSQLD_STDOPTS]};
+
+  if ($self->_hasUserPluginDir) {
+    sayDebug("plugin-dir is set for the server ".$self->id." explicitly, not collecting plugins");
+    return;
+  }
+  my $dir= _collectPlugins($self->basedir, $self->[MYSQLD_MYSQLD], $self->vardir.'/plugins');
+  if (defined $dir) {
+    $self->[MYSQLD_PLUGINDIR]= $dir;
+    push @{$self->[MYSQLD_STDOPTS]}, "--plugin-dir=$dir";
+  }
+  if ($self->[MYSQLD_BASEDIR_GENDATA] ne $self->[MYSQLD_BASEDIR]) {
+    # A separate server is used for data generation, with its own basedir
+    my $gd_basedir= $self->[MYSQLD_BASEDIR_GENDATA];
+    my $gd_dir= _collectPlugins($gd_basedir, $self->[MYSQLD_MYSQLD_GENDATA], $self->vardir.'/plugins_gendata');
+    $gd_dir= "$gd_basedir/lib/plugin" if not defined $gd_dir and -d "$gd_basedir/lib/plugin";
+    $self->[MYSQLD_PLUGINDIR_GENDATA]= $gd_dir;
+  }
+}
+
+sub plugindir {
+  return $_[0]->[MYSQLD_PLUGINDIR];
+}
+
+# plugin-dir given explicitly in the server options or in the config file
+sub _hasUserPluginDir {
+  my $self= shift;
+  foreach my $o (@{$self->[MYSQLD_SERVER_OPTIONS] || []}) {
+    return 1 if $o =~ /^--(?:loose[-_])?plugin[-_]dir(?:=|$)/;
+  }
+  if ($self->[MYSQLD_CONFIG_FILE] and open(my $cnf, '<', $self->[MYSQLD_CONFIG_FILE])) {
+    while (<$cnf>) {
+      if (/^\s*(?:loose[-_])?plugin[-_]dir\s*=/) {
+        close($cnf);
+        return 1;
+      }
+    }
+    close($cnf);
+  }
+  return 0;
+}
+
+# Creates a symbolic link, returns 1 on success. Perl on Windows dies on symlink()
+# ("The symlink function is unimplemented"), so the native mklink is tried there
+# (it works with Developer Mode or with the symlink privilege)
+sub _symlink {
+  my ($target, $link)= @_;
+  my $ok= eval { symlink($target, $link) } ? 1 : 0;
+  if (not $ok and osWindows()) {
+    (my $t= $target) =~ s{/}{\\}g;
+    (my $l= $link) =~ s{/}{\\}g;
+    system("cmd /c mklink \"$l\" \"$t\" >nul 2>&1");
+    $ok= ($? == 0 ? 1 : 0);
+  }
+  return ($ok and -e $link) ? 1 : 0;
+}
+
+# Collects plugin libraries from the build tree under $basedir into $dest.
+# Returns $dest, or undef if nothing was done (the basedir has lib/plugin, or no libraries were found)
+sub _collectPlugins {
+  my ($basedir, $mysqld, $dest)= @_;
+  return undef if -d "$basedir/lib/plugin";
+
+  # What MTR looks for in source builds (mariadb-test-run.pl, setup_vardir)
+  (my $b= $basedir) =~ s/([\[\]{}*?~\\])/\\$1/g;
+  my @files;
+  if (osWindows()) {
+    # With a multi-configuration generator (Visual Studio), libraries are in a configuration subdirectory
+    my ($config)= (defined $mysqld ? $mysqld =~ m{[/\\](Debug|RelWithDebInfo|Release|MinSizeRel)[/\\][^/\\]+$} : ());
+    my $sub= (defined $config ? "/$config" : '');
+    foreach my $d ('storage/*', 'plugin/*', 'libmariadb', 'sql') {
+      push @files, bsd_glob("$b/$d$sub/*.dll");
+    }
+  } else {
+    foreach my $p ('storage/*/*.so', 'plugin/*/*.so', 'libmariadb/plugins/*/*.so', 'libmariadb/*.so', 'sql/*.so') {
+      push @files, bsd_glob("$b/$p");
+    }
+  }
+  unless (@files) {
+    sayDebug("No plugin libraries found in $basedir, not creating $dest");
+    return undef;
+  }
+
+  rmtree($dest) if -e $dest;
+  mkpath($dest);
+
+  unless (defined $symlinks_work) {
+    my $probe= "$dest/.symlink_probe";
+    $symlinks_work= _symlink(File::Spec->rel2abs($files[0]), $probe);
+    unlink($probe);
+    say("Plugins will be collected as ".($symlinks_work ? "symbolic links" : "copies (symbolic links cannot be created)"));
+  }
+
+  my %seen;
+  my $count= 0;
+  foreach my $f (@files) {
+    my $name= File::Basename::basename($f);
+    next if $seen{$name}++;
+    my $abs= File::Spec->rel2abs($f);
+    my $done= ($symlinks_work ? _symlink($abs, "$dest/$name") : 0);
+    $done= File::Copy::copy($abs, "$dest/$name") unless $done;
+    if ($done) {
+      $count++;
+    } else {
+      sayWarning("Could not link or copy plugin library $abs into $dest: $!");
+    }
+  }
+  # auth_pam needs its helper binary in <plugin-dir>/auth_pam_tool_dir
+  # (MTR does this in mysql-test/suite/plugins/suite.pm)
+  my $pam_tool= "$basedir/plugin/auth_pam/auth_pam_tool";
+  if (-e $pam_tool) {
+    my $pam_dir= "$dest/auth_pam_tool_dir";
+    mkpath($pam_dir);
+    my $abs= File::Spec->rel2abs($pam_tool);
+    unless ($symlinks_work and _symlink($abs, "$pam_dir/auth_pam_tool")) {
+      sayWarning("Could not link or copy $abs into $pam_dir: $!")
+        unless File::Copy::copy($abs, "$pam_dir/auth_pam_tool");
+    }
+  }
+  say("Collected $count plugin libraries from $basedir into $dest");
+  return $dest;
+}
 sub generateCommand {
     my ($self, $for_gendata, @opts) = @_;
 
     my $binary= ($for_gendata ? $self->[MYSQLD_MYSQLD_GENDATA] : $self->[MYSQLD_MYSQLD]);
     my $basedir= ($for_gendata ? $self->[MYSQLD_BASEDIR_GENDATA] : $self->[MYSQLD_BASEDIR]);
     my $command = '"'.$binary.'"';
-    foreach my $opt (@opts, ["--basedir=$basedir"]) {
+    my @plugin_opts= ();
+    if ($for_gendata and $self->[MYSQLD_BASEDIR_GENDATA] ne $self->[MYSQLD_BASEDIR]) {
+        # The standard options carry the plugin-dir of the main basedir, the gendata server needs its own
+        @opts= map { [ grep { $_ !~ /^--plugin-dir=/ } @$_ ] } @opts;
+        @plugin_opts= (["--plugin-dir=".$self->[MYSQLD_PLUGINDIR_GENDATA]]) if defined $self->[MYSQLD_PLUGINDIR_GENDATA];
+    }
+    foreach my $opt (@opts, ["--basedir=$basedir"], @plugin_opts) {
         $command .= ' '.join(' ',map{'"'.$_.'"'} @$opt);
     }
     $command =~ s/\//\\/g if osWindows();
@@ -463,6 +616,9 @@ sub createDatadir  {
     ## Create database directory structure
     mkpath($self->vardir);
     mkpath($self->tmpdir);
+
+    # The vardir has just been recreated, and the bootstrap needs plugin-dir too
+    $self->preparePluginDirs();
 
     if ($self->[MYSQLD_DATASET]) {
       say("Using an external directory ".$self->[MYSQLD_DATASET]." instead of bootstrap");
