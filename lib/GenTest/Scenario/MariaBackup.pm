@@ -87,7 +87,7 @@ sub run_mbackup_in_background {
     say("Waiting $wait_time sec for mariabackup with pid $mbackup_pid to finish");
     foreach (1 .. $wait_time)
     {
-        if (kill(0, $mbackup_pid)) {
+        if (isPidRunning($mbackup_pid)) {
             sleep 1;
         }
         else {

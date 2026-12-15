@@ -21,7 +21,7 @@ use base 'Exporter';
 
 @EXPORT = ('say', 'sayError', 'sayWarning', 'sayDebug', 'sayFile',
            'tmpdir', 'safe_exit', 'group_cleaner',
-           'osWindows', 'osLinux', 'osSolaris', 'osMac',
+           'osWindows', 'osLinux', 'osSolaris', 'osMac', 'isPidRunning',
            'isoTimestamp', 'isoUTCTimestamp', 'isoUTCSimpleTimestamp',
            'rqg_debug', 'unix2winPath', 'win2unixPath', 'versionN6',
            'isNewerVersion', 'isOlderVersion',
@@ -184,6 +184,27 @@ sub osWindows {
   }
 }
 
+# Checks whether a process is alive.
+# On Windows kill(0,$pid) is not reliable for this: it only checks that the process
+# object can be opened, so it keeps returning true for a process which has already
+# exited as long as somebody holds a handle to it (e.g. the Win32::Process object
+# with which RQG started the server, or an inherited handle). The exit code
+# is checked instead. Emulated-fork children (negative pids) are not real
+# processes, for them kill(0) is the right check.
+sub isPidRunning {
+  my $pid= shift;
+  return 0 unless defined $pid and $pid =~ /^-?\d+$/;
+  if (osWindows() and $pid > 0) {
+    require Win32::Process;
+    my $h;
+    return 0 unless Win32::Process::Open($h, $pid, 0);
+    my $code;
+    $h->GetExitCode($code);
+    return ($code == 259 ? 1 : 0);   # 259 = STILL_ACTIVE
+  }
+  return (kill(0, $pid) ? 1 : 0);
+}
+
 sub osLinux {
   if ($^O eq 'linux') {
     return 1;
@@ -308,7 +329,7 @@ sub _group_cleaner_windows {
     my $contents= read_file($f);
     next unless defined $contents and $contents =~ /(\d+)/;
     my $pid= $1;
-    next unless kill(0, $pid);
+    next unless isPidRunning($pid);
     my $image= _windows_image_name($pid);
     if (defined $image and $image =~ $cleanable_images) {
       sayDebug("Killing leftover process $pid ($image) from $f");
