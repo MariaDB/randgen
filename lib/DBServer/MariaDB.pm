@@ -913,7 +913,7 @@ sub startServer {
         }
 
         # If the server has written a starting line in the log, we should see whether that process is still alive
-        unless (kill(0,$pid)) {
+        unless (isPidRunning($pid)) {
           sayError("Server attempted to start with pid $pid, but the process no longer exists");
           sayFile($errorlog);
           return STATUS_SERVER_STARTUP_FAILURE;
@@ -924,12 +924,12 @@ sub startServer {
         # We need to wait for PID file to be created
 
         $wait_end= time() + $startup_timeout;
-        while ((! -f $self->pidfile()) and kill(0,$pid) and time() < $wait_end) {
+        while ((! -f $self->pidfile()) and isPidRunning($pid) and time() < $wait_end) {
           sayDebug("Waiting for PID file ".$self->pidfile()." to be created");
           sleep 1;
         }
 
-        if (! kill(0,$pid)) {
+        if (! isPidRunning($pid)) {
           sayError("Server with pid $pid died before it finished startup");
           sayFile($errorlog);
           return STATUS_SERVER_STARTUP_FAILURE;
@@ -1555,7 +1555,7 @@ sub binary {
 
 sub isRunning {
   my $self= shift;
-  return $self->serverpid && kill 0 => $self->serverpid;
+  return $self->serverpid && isPidRunning($self->serverpid);
 }
 
 sub stopServer {
@@ -2308,7 +2308,7 @@ sub running {
     }
     if ($pid and $pid =~ /^\d+$/) {
       if (osWindows()) {
-        return kill(0,$pid)
+        return isPidRunning($pid)
       } else {
         # It looks like in some cases the process may be not responding
         # to ping but is still not quite dead

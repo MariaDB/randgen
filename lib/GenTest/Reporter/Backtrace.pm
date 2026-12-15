@@ -66,7 +66,7 @@ sub report {
         say("-----------------------------  END OF STACK TRACE FROM THE RUNNING SERVER -----------------------------\n");
       }
       if (osWindows()) {
-        if (kill(0,$pid)) {
+        if (isPidRunning($pid)) {
           say("Backtrace: The process $pid for the server $id is still alive. Taking stack traces from the running server");
           say("----------------------------  START OF STACK TRACE FROM THE RUNNING SERVER  ----------------------------\n");
           my $bt_file= $server->backtrace();
@@ -77,7 +77,7 @@ sub report {
           say("Backtrace: Killing the server $id with pid $pid");
           $server->kill('KILL');
         }
-      } elsif (kill(0,$pid)) {
+      } elsif (isPidRunning($pid)) {
         say("Backtrace: The process $pid for the server $id is still alive. Taking stack traces from the running server using binary $binary");
         my $bt_file= $vardir.'/threads_s'.$id.'_pid_'.$pid.'.txt';
         runcmd("gdb --batch --se=$binary -p $pid --command=util/backtrace-all.gdb > $bt_file", "grep -A1000 'Thread 1 ' $bt_file");

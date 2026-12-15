@@ -291,7 +291,7 @@ sub run {
       }
 
       foreach my $worker_pid (keys %worker_pids) {
-          if (kill(0, $worker_pid)) {
+          if (isPidRunning($worker_pid)) {
             my $processtype= ($worker_pid == $metadata_pid ? "metadata" : "worker");
             say("Killing remaining $processtype process with pid $worker_pid...");
             kill(9, $worker_pid);
