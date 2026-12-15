@@ -197,7 +197,7 @@ sub new {
         if (-e $self->basedir."/CMakeCache.txt") {
             open CACHE, $self->basedir."/CMakeCache.txt";
             while (<CACHE>){
-                if (m/^MySQL_SOURCE_DIR:STATIC=(.*)$/) {
+                if (m/^(?:MySQL|MariaDB)_SOURCE_DIR:STATIC=(.*)$/) {
                     $self->[MYSQLD_SOURCEDIR] = $1;
                     say("Found source directory at ".$self->[MYSQLD_SOURCEDIR]);
                     last;
